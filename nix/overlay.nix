@@ -28,6 +28,7 @@ let
     restore-gpg-keys   = final.callPackage ./pkgs/restore-gpg-keys   { inherit self; };
     rip-and-eject      = final.callPackage ./pkgs/rip-and-eject      { inherit self; };
     shellinit          = final.callPackage ./pkgs/shellinit          { inherit self; };
+    ssh-askpass-secretspec = final.callPackage ./pkgs/ssh-askpass-secretspec { inherit self makeShellScript; };
     split-to-lines     = final.callPackage ./pkgs/split-to-lines     { inherit self; };
     yamldiff           = final.callPackage ./pkgs/yamldiff           { inherit self; };
   };

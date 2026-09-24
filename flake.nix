@@ -48,6 +48,7 @@
             restore-gpg-keys  = pkgs'.jvscripts.restore-gpg-keys;
             rip-and-eject     = pkgs'.jvscripts.rip-and-eject;
             shellinit         = pkgs'.jvscripts.shellinit;
+            ssh-askpass-secretspec = pkgs'.jvscripts.ssh-askpass-secretspec;
             yamldiff          = pkgs'.jvscripts.yamldiff;
           };
         };
