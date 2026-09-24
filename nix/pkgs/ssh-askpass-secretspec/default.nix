@@ -7,5 +7,6 @@ makeShellScript {
     description = "Resolve SSH password prompts with SecretSpec";
     license = licenses.gpl3;
     platforms = platforms.unix;
+    mainProgram = "ssh-askpass-secretspec";
   };
 }
