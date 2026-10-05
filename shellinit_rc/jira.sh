@@ -1,20 +1,25 @@
 # shellinit:contexts=any
 # shellinit:requires=api-curl
-# shellinit:tools=curl,jq,python3
+# shellinit:tools=curl,jq
 # ---------------------------------------------------------------------------
 # Jira helpers
 # All functions read $JIRA_URL, $JIRA_PERSONAL_TOKEN, $JIRA_AUTH_TYPE
 #
+# Output format: jira-query, jira-mine, jira-epic-issues, jira-sprint-issues all return
+# a flat JSON array of objects — pipe with jq -r '.[] | ...' (NOT '.issues[] | ...').
+# jira-issue, jira-comments, jira-transitions, jira-versions etc. return a single object.
+#
 # Chaining examples:
-#   jira-query 'assignee = currentUser() AND status != Done' | jq -r '.[].key' | xargs -I{} jira-comments {}
-#   jira-query 'assignee = currentUser()' | jq -r '.[].key' | xargs -I{} jira-transitions {}
+#   jira-query 'assignee = currentUser() AND status != Done' | jq -r '.[] | .key' | xargs -I{} jira-comments {}
+#   jira-query 'assignee = currentUser()' | jq -r '.[] | .key' | xargs -I{} jira-transitions {}
+#   jira-mine | jq -r '.[] | .key + "\t" + .summary'
+#   jira-mine ISL | jq -r '.[] | select(.type=="Epic") | .key'
 #   jira-issue PROJ-469 | jq '{key, summary, status}'
-#   jira-epics PROJ | jq -r '.[].key'
-#   jira-epics PROJ | jq -r '.[].key' | xargs -I{} jira-epic-issues {}
-#   jira-boards PROJ | jq -r '.[].id' | head -1 | xargs jira-sprints
-#   jira-sprints 42 --state active | jq -r '.[].id' | xargs jira-sprint-issues
+#   jira-epics PROJ | jq -r '.[] | .key'
+#   jira-epics PROJ | jq -r '.[] | .key' | xargs -I{} jira-epic-issues {}
+#   jira-boards PROJ | jq -r '.[] | .id' | head -1 | xargs jira-sprints
+#   jira-sprints 42 --state active | jq -r '.[] | .id' | xargs jira-sprint-issues
 #   jira-attachments PROJ-42 | jq -r '.[] | .content' | xargs -I{} jira-attachment-get {}
-#   jira-mine ISL | jq -r '.[] | .key + "\t" + .summary'
 # ---------------------------------------------------------------------------
 
 declare -f jira-curl > /dev/null 2>&1 && return
