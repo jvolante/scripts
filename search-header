@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Find a header file in include paths extracted from compile_commands.json
+# Find a header file in include paths extracted from compile_commands.json.
 #
-# Usage: search-header [-c <compile_commands.json>] <header_name>
+# Covers three include-path sources:
+#   1. Inline -I / -isystem flags in each compile command (standard C/C++ TUs).
+#   2. --options-file <path>.rsp entries (CUDA/nvcc TUs store includes here).
+#   3. Implicit compiler paths: clang++ -print-resource-dir and nvcc --dryrun
+#      (headers like <cuda_runtime.h> that never appear in compile_commands).
+#
+# Usage: search-header [-C <compile_commands.json>] <header_name>
 
 set -euo pipefail
 
@@ -25,6 +31,8 @@ while [[ $# -gt 0 ]]; do
             printf "  search-header vector\n"
             printf "  search-header -C build/compile_commands.json stdio.h\n"
             printf "  search-header nlohmann/json.hpp\n"
+            printf "  search-header cuda_runtime.h\n"
+            printf "  search-header orin_ftc_recording.pb.h\n"
             exit 0
             ;;
         -*)
@@ -54,30 +62,79 @@ if [[ ! -f "$compile_commands" ]]; then
     exit 1
 fi
 
-# Extract unique include paths from compile_commands.json
-# Handles both -I and -isystem flags
-include_paths=$(jq -r '.[] | .command' "$compile_commands" | \
-    grep -oE '(^|\s)(-I|-isystem)([^ =]|=[^ ])[^ ]*' | \
-    sed -E 's/^[[:space:]]*(-I|-isystem)[[:space:]]*=?//; s/[[:space:]]*$//' | \
-    sort -u)
+# ---------------------------------------------------------------------------
+# Collect include paths from all three sources into a temp file (for sort -u).
+# ---------------------------------------------------------------------------
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+# Source 1: inline -I / -isystem flags in compile commands.
+jq -r '.[] | .command' "$compile_commands" \
+    | grep -oE '(^|\s)(-I|-isystem)([^ =]|=[^ ])[^ ]*' \
+    | sed -E 's/^[[:space:]]*(-I|-isystem)[[:space:]]*=?//; s/[[:space:]]*$//' \
+    >> "$tmp" || true
+
+# Source 2: --options-file <path>.rsp (nvcc stores all -I flags there).
+# The RSP format uses quoted paths: -I"/nix/store/..." -isystem "/nix/..."
+rsp_files=$(jq -r '.[] | .command' "$compile_commands" \
+    | grep -oE -- '--options-file\s+\S+' \
+    | awk '{print $2}' \
+    | sort -u || true)
+for rsp in $rsp_files; do
+    # Resolve relative to compile_commands directory.
+    [[ "$rsp" != /* ]] && rsp="$(dirname "$compile_commands")/$rsp"
+    [[ -f "$rsp" ]] || continue
+    # Strip surrounding quotes and extract paths after -I / -isystem.
+    grep -oE '(-I|-isystem)\s*"?/[^" ]+' "$rsp" \
+        | sed -E 's/^(-I|-isystem)[[:space:]]*"?//; s/"[[:space:]]*$//' \
+        >> "$tmp" || true
+done
+
+# Source 3: implicit compiler search paths (builtins, CUDA toolkit headers).
+# clang/gcc resource directory (contains <stddef.h>, intrinsics, etc.).
+if command -v clang++ > /dev/null 2>&1; then
+    res=$(clang++ -print-resource-dir 2>/dev/null || true)
+    [[ -n "$res" ]] && printf '%s/include\n' "$res" >> "$tmp"
+fi
+# nvcc implicit includes (outputs lines like: #$ INCLUDES="-I/nix/store/...").
+if command -v nvcc > /dev/null 2>&1; then
+    nvcc --dryrun /dev/null 2>&1 \
+        | grep -oE '"-I/[^"]+' \
+        | sed 's/^"-I//' \
+        >> "$tmp" || true
+fi
+
+# Source 4: CMakeCache.txt *_INCLUDE_DIR entries — catches nix CUDA merged
+# packages (cuda-merged, cudatoolkit-joined) that CMake finds via
+# find_package(CUDAToolkit) but nvcc doesn't expose in --dryrun.
+cmake_cache="$(dirname "$compile_commands")/../CMakeCache.txt"
+if [[ ! -f "$cmake_cache" ]]; then
+    cmake_cache="$(dirname "$compile_commands")/CMakeCache.txt"
+fi
+if [[ -f "$cmake_cache" ]]; then
+    grep -oE '_INCLUDE_DIR(S)?:PATH=[^$]+' "$cmake_cache" \
+        | sed 's/.*:PATH=//' \
+        | tr ';' '\n' \
+        >> "$tmp" || true
+fi
+
+# Deduplicate.
+include_paths=$(sort -u "$tmp")
 
 if [[ -z "$include_paths" ]]; then
     printf "Error: No include paths found in %s\n" "$compile_commands" >&2
     exit 1
 fi
 
-# Search for the header in each include path
+# ---------------------------------------------------------------------------
+# Search for the header in every collected include path.
+# ---------------------------------------------------------------------------
 found=0
 while IFS= read -r include_path; do
-    # Expand ~ and other path variables
-    expanded_path=$(eval echo "$include_path")
-
-    if [[ -d "$expanded_path" ]]; then
-        # Look for the header file
-        if [[ -f "$expanded_path/$header_name" ]]; then
-            printf "%s\n" "$expanded_path/$header_name"
-            found=1
-        fi
+    [[ -d "$include_path" ]] || continue
+    if [[ -f "$include_path/$header_name" ]]; then
+        printf "%s\n" "$include_path/$header_name"
+        found=1
     fi
 done <<< "$include_paths"
 
