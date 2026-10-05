@@ -1,37 +1,55 @@
 #!/usr/bin/env bash
 
-# Script to display all open PRs organized by repository
-
 set -euo pipefail
 
-# Parse arguments
 json_output=false
+ignore_failing_ci=false
+mode=authored
 for arg in "$@"; do
   case "$arg" in
     --json) json_output=true ;;
+    --review-requested) mode=review ;;
+    --ignore-failing-ci) ignore_failing_ci=true ;;
     *) printf "Unknown argument: %s\n" "$arg" >&2; exit 1 ;;
   esac
 done
 
-# Collect all hosts configured in gh
-mapfile -t hosts < <(gh auth status 2>&1 | awk '/^[^ ]/{host=$1} /Active account: true/{print host}' || true)
-
-if [ "${#hosts[@]}" -eq 0 ]; then
-  printf "No authenticated gh hosts found.\n"
+if [ "$mode" = authored ] && [ "$ignore_failing_ci" = true ]; then
+  printf '%s\n' '--ignore-failing-ci is only valid for review-requested.' >&2
   exit 1
 fi
 
-graphql_query='
-  query {
-    search(query: "is:pr is:open author:@me", type: ISSUE, first: 100) {
-      nodes {
-        ... on PullRequest {
-          number
-          title
-          url
-          headRefName
-          baseRefName
-          repository { nameWithOwner }
+if ! auth_status=$(gh auth status --json hosts); then
+  printf '%s\n' 'Unable to list authenticated gh hosts.' >&2
+  exit 1
+fi
+if ! hosts_json=$(jq -e '[.hosts | to_entries[] | .value[] | select(.active == true) | .host] | unique' <<<"$auth_status"); then
+  printf '%s\n' 'Invalid gh auth status response.' >&2
+  exit 1
+fi
+mapfile -t hosts < <(jq -r '.[]' <<<"$hosts_json")
+
+if [ "${#hosts[@]}" -eq 0 ]; then
+  printf '%s\n' 'No authenticated gh hosts found.' >&2
+  exit 1
+fi
+
+if [ "$mode" = review ]; then
+  search_filter='review-requested:@me'
+  extra_fields='
+          author { login }
+          reviewRequests(first: 50) {
+            nodes {
+              requestedReviewer {
+                __typename
+                ... on User { login }
+                ... on Team { name }
+              }
+            }
+          }'
+else
+  search_filter='author:@me'
+  extra_fields='
           reviewDecision
           reviews(last: 50, states: [CHANGES_REQUESTED]) {
             nodes {
@@ -48,7 +66,21 @@ graphql_query='
                 }
               }
             }
-          }
+          }'
+fi
+
+graphql_query="
+  query {
+    search(query: \"is:pr is:open ${search_filter}\", type: ISSUE, first: 100) {
+      nodes {
+        ... on PullRequest {
+          number
+          title
+          url
+          headRefName
+          baseRefName
+          repository { nameWithOwner }
+          ${extra_fields}
           commits(last: 1) {
             nodes {
               commit {
@@ -78,42 +110,52 @@ graphql_query='
       }
     }
   }
-'
+"
 
-# Fetch PRs from all hosts and combine results
-prs="[]"
+prs='[]'
 for host in "${hosts[@]}"; do
-  host_prs=$(gh api graphql --hostname "$host" -f query="$graphql_query" \
-    --jq '.data.search.nodes' 2>/dev/null || true)
-  if [ -n "$host_prs" ] && [ "$host_prs" != "[]" ] && [ "$host_prs" != "null" ]; then
-    prs=$(jq -s '.[0] + .[1]' <(printf '%s' "$prs") <(printf '%s' "$host_prs"))
+  if ! response=$(gh api graphql --hostname "$host" -f query="$graphql_query"); then
+    printf 'Unable to fetch PRs from %s.\n' "$host" >&2
+    exit 1
   fi
+  if ! host_prs=$(jq -e '
+    if (.errors // [] | length) != 0 then error("GraphQL errors")
+    elif (.data.search.nodes | type) != "array" then error("Missing search nodes")
+    else .data.search.nodes end
+  ' <<<"$response"); then
+    printf 'Invalid PR response from %s.\n' "$host" >&2
+    exit 1
+  fi
+  prs=$(jq -s 'add' <(printf '%s\n' "$prs") <(printf '%s\n' "$host_prs"))
 done
 
-if [ -z "$prs" ] || [ "$prs" = "[]" ]; then
-  if [ "$json_output" = true ]; then
-    printf '[]\n'
-  else
-    printf "No open PRs found.\n"
-  fi
-  exit 0
+ci_jq='
+  def failing_checks:
+    (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])[]
+    | select(
+        (.__typename == "CheckRun" and (.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED"))
+        or (.__typename == "StatusContext" and (.state == "FAILURE" or .state == "ERROR"))
+      );
+'
+
+if [ "$ignore_failing_ci" = true ]; then
+  prs=$(jq "$ci_jq [ .[] | select([failing_checks] | length == 0) ]" <<<"$prs")
 fi
 
-# --json mode: emit enriched PR array and exit
 if [ "$json_output" = true ]; then
-  printf '%s\n' "$prs" | jq '
+  jq --arg mode "$mode" '
     def cci_slug(url):
       url | capture("https?://[^/]+/gh/(?<org>[^/]+)/(?<repo>[^/]+)/")
       | "github/\(.org)/\(.repo)";
 
     def unresolved_authors:
       [(.reviewThreads.nodes // [])[] | select(.isResolved == false)
-       | .comments.nodes[0].author.login] | unique;
+       | .comments.nodes[0].author.login | select(. != null)] | unique;
 
     [.[] |
-      .commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= (
-        if . == null then null
-        else [.[] |
+      if .commits.nodes[0].commit.statusCheckRollup.contexts.nodes == null then .
+      else .commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= (
+        [.[] |
           if .__typename == "CheckRun" then
             { name, status, conclusion,
               circleci_slug: (try cci_slug(.detailsUrl) catch null) }
@@ -122,106 +164,58 @@ if [ "$json_output" = true ]; then
               circleci_slug: (try cci_slug(.targetUrl) catch null) }
           else . end
         ]
-        end
-      ) |
-      . + { unresolved_thread_authors: unresolved_authors }
+      ) end |
+      if $mode == "authored" then . + { unresolved_thread_authors: unresolved_authors }
+      else . end
     ]
-  '
+  ' <<<"$prs"
   exit 0
 fi
 
-# Build display structures
-declare -A repos
-pr_count=0
-
-while IFS= read -r line; do
-  repo=$(printf '%s\n' "$line" | jq -r '.repository.nameWithOwner')
-  number=$(printf '%s\n' "$line" | jq -r '.number')
-  title=$(printf '%s\n' "$line" | jq -r '.title')
-  url=$(printf '%s\n' "$line" | jq -r '.url')
-  head=$(printf '%s\n' "$line" | jq -r '.headRefName')
-  base=$(printf '%s\n' "$line" | jq -r '.baseRefName')
-
-  # Extract hostname from URL
-  hostname=$(printf '%s\n' "$url" | sed -E 's|https?://([^/]+)/.*|\1|')
-
-  # Use hostname+repo as key to separate by host
-  key="$hostname|$repo"
-  if [ -z "${repos[$key]:-}" ]; then
-    repos[$key]=""
+if [ "$prs" = '[]' ]; then
+  if [ "$mode" = review ]; then
+    if [ "$ignore_failing_ci" = true ]; then
+      printf '%s\n' 'No PRs requesting your review found (after filtering).'
+    else
+      printf '%s\n' 'No PRs requesting your review found.'
+    fi
+  else
+    printf '%s\n' 'No open PRs found.'
   fi
-
-  # Build failing CI lines
-  failing_ci=$(printf '%s\n' "$line" | jq -r '
-    (.commits.nodes[0].commit.statusCheckRollup.contexts.nodes // [])
-    | .[]
-    | if .__typename == "CheckRun" then
-        select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED")
-        | "           [FAIL] \(.name)\n                  \(.detailsUrl)"
-      elif .__typename == "StatusContext" then
-        select(.state == "FAILURE" or .state == "ERROR")
-        | "           [FAIL] \(.context)\n                  \(.targetUrl)"
-      else empty
-      end
-  ')
-
-  # Build review status lines
-  review_status=$(printf '%s\n' "$line" | jq -r '
-    # Formal CHANGES_REQUESTED reviewers
-    def cr_reviewers:
-      (.reviews.nodes // []) | [.[].author.login] | unique;
-
-    # Unresolved thread authors
-    def unresolved_authors:
-      [(.reviewThreads.nodes // [])[] | select(.isResolved == false)
-       | .comments.nodes[0].author.login] | unique;
-
-    # reviewDecision badge line
-    (if .reviewDecision == "CHANGES_REQUESTED" then
-       "           [CHANGES REQUESTED]"
-     elif .reviewDecision == "REVIEW_REQUIRED" then
-       "           [REVIEW REQUIRED]"
-     else empty
-     end),
-
-    # Formal changes-requested reviewers
-    (cr_reviewers[] | "             reviewer: \(.)"),
-
-    # Unresolved threads summary (only if any)
-    (unresolved_authors | if length > 0 then
-       "           [UNRESOLVED THREADS] by: \(join(", "))"
-     else empty end)
-  ')
-
-  pr_block=$(printf '  #%-4d %s\n           %s \u2192 %s\n           %s' \
-    "$number" "$title" "$head" "$base" "$url")
-
-  if [ -n "$failing_ci" ]; then
-    pr_block=$(printf '%s\n%s' "$pr_block" "$failing_ci")
-  fi
-
-  if [ -n "$review_status" ]; then
-    pr_block=$(printf '%s\n%s' "$pr_block" "$review_status")
-  fi
-
-  if [ -n "${repos[$key]}" ]; then
-    repos[$key]+=$'\n'
-  fi
-  repos[$key]+="$pr_block"
-  pr_count=$((pr_count + 1))
-done < <(printf '%s\n' "$prs" | jq -c '.[]')
-
-# Check if we have any PRs
-if [ "$pr_count" -eq 0 ]; then
-  printf "No open PRs found.\n"
   exit 0
 fi
 
-# Display organized output
-for key in $(printf '%s\n' "${!repos[@]}" | sort); do
-  hostname=$(printf '%s\n' "$key" | cut -d'|' -f1)
-  repo=$(printf '%s\n' "$key" | cut -d'|' -f2)
-  printf "\n%s (%s)\n" "$repo" "$hostname"
-  printf "%s\n" "$(printf '%0.s-' $(seq 1 $((${#repo} + ${#hostname} + 3))))"
-  printf "%s\n" "${repos[$key]}"
-done
+if [ "$mode" = review ]; then
+  printf 'Pull Requests Requesting Your Review\n====================================\n'
+fi
+
+jq -r --arg mode "$mode" "$ci_jq
+  def host: .url | capture(\"^https?://(?<host>[^/]+)/\").host;
+  def padded_number:
+    (.number | tostring) as \$n | \$n + (\"    \"[0:(4 - (\$n | length))]);
+  def review_lines:
+    (if .reviewDecision == \"CHANGES_REQUESTED\" then \"           [CHANGES REQUESTED]\"
+     elif .reviewDecision == \"REVIEW_REQUIRED\" then \"           [REVIEW REQUIRED]\"
+     else empty end),
+    ((.reviews.nodes // []) | [.[].author.login] | unique[] | \"             reviewer: \\(.)\"),
+    ([ (.reviewThreads.nodes // [])[] | select(.isResolved == false)
+       | .comments.nodes[0].author.login | select(. != null) ] | unique
+     | if length > 0 then \"           [UNRESOLVED THREADS] by: \\(join(\", \"))\"
+       else empty end);
+  def display_pr:
+    (if \$mode == \"review\" then \" (by \\(.author.login))\" else \"\" end) as \$author
+    | ([\"  #\\(padded_number) \\(.title)\\(\$author)\",
+        \"           \\(.headRefName) \\u2192 \\(.baseRefName)\",
+        \"           \\(.url)\"]
+       + [failing_checks | if .__typename == \"CheckRun\" then
+           \"           [FAIL] \\(.name)\\n                  \\(.detailsUrl)\"
+         else \"           [FAIL] \\(.context)\\n                  \\(.targetUrl)\" end]
+       + (if \$mode == \"authored\" then [review_lines] else [] end))
+    | join(\"\\n\");
+
+  group_by([host, .repository.nameWithOwner])[]
+  | .[0] as \$pr
+  | (\$pr.repository.nameWithOwner) as \$repo
+  | (\$pr | host) as \$host
+  | \"\\n\\(\$repo) (\\(\$host))\\n\\(\"-\" * ((\$repo | length) + (\$host | length) + 3))\\n\\(map(display_pr) | join(\"\\n\"))\"
+" <<<"$prs"

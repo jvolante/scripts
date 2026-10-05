@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+
+# Display PRs authored or merged by the current GitHub user.
+
+set -euo pipefail
+
+DEFAULT_SINCE="1w"
+json_output=false
+since="$DEFAULT_SINCE"
+
+usage() {
+  printf 'Usage: %s [--since DURATION|YYYY-MM-DD] [--json]\n' "${0##*/}"
+  printf '\nDURATION uses a number followed by s, m, h, d, w, or y; default is 1w.\n'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json)
+      json_output=true
+      shift
+      ;;
+    --since)
+      [ "$#" -ge 2 ] || { printf '%s\n' '--since requires a value.' >&2; exit 1; }
+      since="$2"
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  normalized_date=$(date -d "$since" '+%F' 2>/dev/null) || {
+    printf 'Invalid date: %s\n' "$since" >&2
+    exit 1
+  }
+  [ "$normalized_date" = "$since" ] || {
+    printf 'Invalid date: %s\n' "$since" >&2
+    exit 1
+  }
+  since_date="$normalized_date"
+elif [[ "$since" =~ ^([0-9]+)([smhdwy])$ ]]; then
+  amount="${BASH_REMATCH[1]}"
+  unit="${BASH_REMATCH[2]}"
+  case "$unit" in
+    s) date_unit=second ;;
+    m) date_unit=minute ;;
+    h) date_unit=hour ;;
+    d) date_unit=day ;;
+    w) date_unit=week ;;
+    y) date_unit=year ;;
+  esac
+  since_date=$(date -d "$amount $date_unit ago" '+%F')
+else
+  printf 'Invalid --since value: %s\n' "$since" >&2
+  usage >&2
+  exit 1
+fi
+
+mapfile -t hosts < <(
+  gh auth status --json hosts 2>/dev/null \
+    | jq -r '.hosts | to_entries[] | .value[] | select(.active == true) | .host' \
+    || true
+)
+
+if [ "${#hosts[@]}" -eq 0 ]; then
+  printf 'No authenticated gh hosts found.\n' >&2
+  exit 1
+fi
+
+graphql_query="
+  query {
+    search(query: \"is:pr author:@me created:>=${since_date}\", type: ISSUE, first: 100) {
+      nodes {
+        ... on PullRequest {
+          number title url state createdAt updatedAt closedAt mergedAt
+          headRefName baseRefName repository { nameWithOwner }
+        }
+      }
+    }
+  }
+"
+
+merged_query="
+  query {
+    search(query: \"is:pr author:@me is:merged merged:>=${since_date}\", type: ISSUE, first: 100) {
+      nodes {
+        ... on PullRequest {
+          number title url state createdAt updatedAt closedAt mergedAt
+          headRefName baseRefName repository { nameWithOwner }
+        }
+      }
+    }
+  }
+"
+
+prs='[]'
+for host in "${hosts[@]}"; do
+  opened=$(gh api graphql --hostname "$host" -f query="$graphql_query" 2>/dev/null \
+    | jq '.data.search.nodes // []' || printf '[]')
+  merged=$(gh api graphql --hostname "$host" -f query="$merged_query" 2>/dev/null \
+    | jq '.data.search.nodes // []' || printf '[]')
+  prs=$(jq -s '
+    (.[0] + .[1])
+    | group_by(.url)
+    | map(.[0] + {matched_by: ([.[] | .matched_by[]] | unique)})
+  ' <(printf '%s' "$opened" | jq 'map(. + {matched_by: ["opened"]})') \
+    <(printf '%s' "$merged" | jq 'map(. + {matched_by: ["merged"]})'))
+done
+
+prs=$(printf '%s\n' "$prs" | jq '[.[] | select(.state == "OPEN" or .mergedAt != null)] | sort_by(.createdAt) | reverse')
+
+if [ "$json_output" = true ]; then
+  printf '%s\n' "$prs"
+  exit 0
+fi
+
+if [ "$(printf '%s' "$prs" | jq 'length')" -eq 0 ]; then
+  printf 'No PRs found since %s.\n' "$since_date"
+  exit 0
+fi
+
+printf '## Pull Requests Since %s\n\n' "$since_date"
+
+print_section() {
+  local heading="$1"
+  local category="$2"
+  local sort_field="$3"
+  local section
+
+  section=$(printf '%s\n' "$prs" | jq --arg category "$category" --arg sort_field "$sort_field" '
+    [.[] | select(
+      if $category == "both" then
+        (.matched_by | index("opened")) != null and (.matched_by | index("merged")) != null
+      elif $category == "merged" then
+        (.matched_by | index("opened")) == null and (.matched_by | index("merged")) != null
+      else
+        (.matched_by | index("opened")) != null and (.matched_by | index("merged")) == null
+      end
+    )]
+    | sort_by(.[$sort_field]) | reverse
+  ')
+
+  printf '### %s\n\n' "$heading"
+  if [ "$(printf '%s' "$section" | jq 'length')" -eq 0 ]; then
+    printf '_None._\n\n'
+    return
+  fi
+
+  while IFS= read -r pr; do
+    printf '%s\n' "$pr" | jq -r '"- [\(.repository.nameWithOwner) #\(.number): \(.title)](\(.url))\n  - Branch: `\(.headRefName)` -> `\(.baseRefName)`\n  - Created: \(.createdAt | split("T")[0])\(if .mergedAt != null then "; merged: " + (.mergedAt | split("T")[0]) else "" end)"'
+  done < <(printf '%s\n' "$section" | jq -c '.[]')
+  printf '\n'
+}
+
+print_section 'Opened and Merged' 'both' 'mergedAt'
+print_section 'Merged' 'merged' 'mergedAt'
+print_section 'Opened' 'opened' 'createdAt'
