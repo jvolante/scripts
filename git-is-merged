@@ -19,7 +19,14 @@ else
     SOURCE_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 fi
 
-git fetch >/dev/null
+# Only fetch a source that is not already available locally. A local branch
+# may have been deleted from the remote after its tracking ref was created.
+if ! git rev-parse --verify "$SOURCE_BRANCH" >/dev/null 2>&1; then
+    if ! git fetch origin "$SOURCE_BRANCH" >/dev/null 2>&1; then
+        printf "Error: Branch '%s' does not exist locally or on origin\n" "$SOURCE_BRANCH" >&2
+        exit 1
+    fi
+fi
 # Get the target branch (default to repository default branch)
 if [ -n "${2:-}" ]; then
     TARGET_BRANCH="$2"
