@@ -13,6 +13,10 @@ WORK_DIR="${WORK_DIR:-/tmp/fix-ci-failures}"
 SERVER_PORT="${SERVER_PORT:-14799}"
 SERVER_UNIT="opencode-ci-server"
 ENV_FILE=""
+# Shared append-only log: agents write here whenever they hit CI flakiness
+# (infra/timeout rerun) or give up with a "manual" outcome. Persists across
+# runs so it doubles as a rolling history of flaky jobs.
+FOLLOWUP_LOG="${WORK_DIR}/followups.log"
 
 # ── Arg parsing ────────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
@@ -30,6 +34,8 @@ done
 SERVER_URL="http://127.0.0.1:${SERVER_PORT}"
 
 mkdir -p "$WORK_DIR"
+touch "$FOLLOWUP_LOG"
+printf 'CI follow-ups (infra reruns / manual outcomes) will be logged to: %s\n' "$FOLLOWUP_LOG"
 
 # ── Env file: dump current shell environment for systemd units ─────────────────
 # EnvironmentFile lines must be KEY=VALUE with no shell quoting or functions.
@@ -50,6 +56,7 @@ done >> "$ENV_FILE"
 # Set BASH_ENV so every bash invocation inside the units sources the shellinit
 # modules (cci-wait-on-jobs, cci-failed-logs, etc.)
 printf 'BASH_ENV=%s\n' "/home/jvolante/.config/opencode/shellinit_env.sh" >> "$ENV_FILE"
+printf 'FOLLOWUP_LOG=%s\n' "$FOLLOWUP_LOG" >> "$ENV_FILE"
 
 # ── Cleanup on exit ────────────────────────────────────────────────────────────
 cleanup() {
@@ -225,3 +232,4 @@ for unit in "${unit_names[@]}"; do
 done
 printf '  journalctl --user -fu %s  (server)\n' "$SERVER_UNIT"
 printf '\nServer will stop automatically once all agents finish.\n'
+printf 'CI follow-ups (infra reruns / manual outcomes): tail -f %s\n' "$FOLLOWUP_LOG"
