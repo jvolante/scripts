@@ -163,3 +163,16 @@ mpv-multi() {
 
     eval $cmd
 }
+
+automerge() {
+  git pull $1 $2 --no-rebase || opencode run "Resolve these merge conflicts for me. ensure CI jobs will pass locally to the best of your ability, then push the merge commit and ensure CI jobs pass."
+}
+
+delete-old-generations() {
+  sudo bash -c '
+    booted_path=$(readlink /run/booted-system)
+    booted_gen=$(ls -la /nix/var/nix/profiles/system-*-link | awk -v p="-> $booted_path" "index(\$0, p) {match(\$9, /system-([0-9]+)-link/, a); print a[1]}")
+    to_delete=$(for f in /nix/var/nix/profiles/system-*-link; do n=${f##*system-}; n=${n%%-link}; [ "$n" -lt "$booted_gen" ] && printf "%s " "$n"; done)
+    nix-env --profile /nix/var/nix/profiles/system --delete-generations $to_delete
+  '
+}
