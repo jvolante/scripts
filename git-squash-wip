@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s [--commits RANGE]\n' "$(basename "$0")"
+    printf '\nSquash consecutive wip: commits into the following non-wip commit.\n'
+    printf 'The default range is the current branch upstream to HEAD.\n'
+}
+
+RANGE=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --commits)
+            [[ $# -ge 2 ]] || { printf '%s\n' 'error: --commits needs a range' >&2; exit 2; }
+            RANGE="$2"
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'error: unknown argument: %s\n' "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+    printf '%s\n' 'error: not inside a Git worktree' >&2
+    exit 1
+}
+
+[[ -z "$(git status --porcelain)" ]] || {
+    printf '%s\n' 'error: working tree and index must be clean' >&2
+    exit 1
+}
+
+CURRENT_BRANCH=$(git symbolic-ref --quiet --short HEAD) || {
+    printf '%s\n' 'error: HEAD is detached' >&2
+    exit 1
+}
+
+if [[ -z "${RANGE}" ]]; then
+    if UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null); then
+        BASE="${UPSTREAM}"
+    elif DEFAULT_BRANCH=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
+        BASE="${DEFAULT_BRANCH}"
+    else
+        printf '%s\n' 'error: no upstream or origin default branch; use --commits BASE..HEAD' >&2
+        exit 1
+    fi
+    RANGE="${BASE}..HEAD"
+fi
+
+BASE=$(git rev-parse --verify "${RANGE%%..*}") || {
+    printf 'error: invalid commit range: %s\n' "${RANGE}" >&2
+    exit 1
+}
+HEAD=$(git rev-parse --verify HEAD)
+git merge-base --is-ancestor "${BASE}" "${HEAD}" || {
+    printf 'error: range base is not an ancestor of HEAD: %s\n' "${BASE}" >&2
+    exit 1
+}
+
+mapfile -t COMMITS < <(git rev-list --reverse --topo-order "${BASE}..${HEAD}")
+[[ ${#COMMITS[@]} -gt 0 ]] || { printf '%s\n' 'nothing to squash'; exit 0; }
+
+for commit in "${COMMITS[@]}"; do
+    [[ $(git rev-list --parents -n 1 "${commit}" | wc -w) -eq 2 ]] || {
+        printf 'error: merge commit in range: %s\n' "${commit}" >&2
+        exit 1
+    }
+done
+
+groups=0
+pending_wip=0
+for commit in "${COMMITS[@]}"; do
+    subject=$(git show -s --format=%s "${commit}")
+    if [[ "${subject}" =~ ^wip:[[:space:]] ]]; then
+        pending_wip=1
+    elif (( pending_wip )); then
+        ((groups += 1))
+        pending_wip=0
+    fi
+done
+(( pending_wip == 0 )) || {
+    printf '%s\n' 'error: range ends with a wip: commit; refusing partial rewrite' >&2
+    exit 1
+}
+(( groups > 0 )) || { printf '%s\n' 'no wip: commits found'; exit 0; }
+
+printf 'Squash %d wip group(s) in %s? [y/N] ' "${groups}" "${CURRENT_BRANCH}" >&2
+read -r answer
+[[ "${answer}" == [yY] || "${answer}" == [yY][eE][sS] ]] || { printf '%s\n' 'aborted'; exit 1; }
+
+parent="${BASE}"
+pending_wip=0
+rewritten_any=0
+backup_ref="refs/backup/git-squash-wip/$(date +%Y%m%d%H%M%S)"
+git update-ref "${backup_ref}" "${HEAD}"
+
+for commit in "${COMMITS[@]}"; do
+    subject=$(git show -s --format=%s "${commit}")
+    if [[ "${subject}" =~ ^wip:[[:space:]] ]]; then
+        pending_wip=1
+        continue
+    fi
+
+    if (( ! pending_wip && ! rewritten_any )); then
+        parent="${commit}"
+        continue
+    fi
+
+    author_name=$(git show -s --format=%an "${commit}")
+    author_email=$(git show -s --format=%ae "${commit}")
+    author_date=$(git show -s --format=%aI "${commit}")
+    committer_name=$(git show -s --format=%cn "${commit}")
+    committer_email=$(git show -s --format=%ce "${commit}")
+    committer_date=$(git show -s --format=%cI "${commit}")
+    tree=$(git show -s --format=%T "${commit}")
+    message=$(git show -s --format=%B "${commit}")
+    if (( pending_wip )); then
+        new_commit=$(printf '%s' "${message}" | \
+            GIT_AUTHOR_NAME="${author_name}" GIT_AUTHOR_EMAIL="${author_email}" \
+            GIT_AUTHOR_DATE="${author_date}" GIT_COMMITTER_NAME="${committer_name}" \
+            GIT_COMMITTER_EMAIL="${committer_email}" GIT_COMMITTER_DATE="${committer_date}" \
+            git commit-tree "${tree}" -p "${parent}")
+        pending_wip=0
+    else
+        new_commit=$(git commit-tree "${tree}" -p "${parent}" < <(git show -s --format=%B "${commit}"))
+    fi
+    parent="${new_commit}"
+    rewritten_any=1
+done
+
+git update-ref "refs/heads/${CURRENT_BRANCH}" "${parent}" "${HEAD}"
