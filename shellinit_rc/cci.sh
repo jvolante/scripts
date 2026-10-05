@@ -1,6 +1,7 @@
 # shellinit:contexts=any
 # shellinit:requires=api-curl
-# shellinit:tools=curl,jq
+# shellinit:tools=curl,jq,gawk,perl
+# shellcheck shell=bash
 # ---------------------------------------------------------------------------
 # CircleCI helpers
 # All functions read $CCI_URL, $CCI_PERSONAL_TOKEN
@@ -107,13 +108,21 @@ cci-workflow() {
 # Usage: cci-log-sanitize
 # Example: cci-log github/my-org/my-repo 3001 | cci-log-sanitize
 cci-log-sanitize() {
-  awk '
+  gawk '
   # Return the stable ID for a given secret value, assigning one if new.
   function secret_id(val,    id) {
     if (val in _ids) return _ids[val]
     id = ++_counter
     _ids[val] = id
     return id
+  }
+
+  # Replace literal secret values; sub()/gsub() interpret their first argument as a regexp.
+  function replace_all(text, needle, replacement,    pos) {
+    if (needle == "") return text
+    while ((pos = index(text, needle)) != 0)
+      text = substr(text, 1, pos - 1) replacement substr(text, pos + length(needle))
+    return text
   }
 
   # ---------------------------------------------------------------------------
@@ -151,7 +160,7 @@ cci-log-sanitize() {
       if (match(tmp, /[^[:space:]"'"'"'\\]+$/)) {
         val = substr(tmp, RSTART, RLENGTH)
         id = secret_id(val)
-        sub(val, "[SECRET:circle-token:" id "]", line)
+        line = replace_all(line, val, "[SECRET:circle-token:" id "]")
       }
     }
 
@@ -161,7 +170,7 @@ cci-log-sanitize() {
       if (match(tmp, /[^[:space:]"'"'"'\\]+$/)) {
         val = substr(tmp, RSTART, RLENGTH)
         id = secret_id(val)
-        sub(val, "[SECRET:bearer-token:" id "]", line)
+        line = replace_all(line, val, "[SECRET:bearer-token:" id "]")
       }
     }
 
@@ -171,7 +180,7 @@ cci-log-sanitize() {
       if (match(tmp, /[^[:space:]"'"'"'\\]+$/)) {
         val = substr(tmp, RSTART, RLENGTH)
         id = secret_id(val)
-        sub(val, "[SECRET:basic-auth:" id "]", line)
+        line = replace_all(line, val, "[SECRET:basic-auth:" id "]")
       }
     }
 
@@ -179,7 +188,7 @@ cci-log-sanitize() {
     if (match(line, /AKIA[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]/)) {
       val = substr(line, RSTART, RLENGTH)
       id = secret_id(val)
-      gsub(val, "[SECRET:aws-key:" id "]", line)
+      line = replace_all(line, val, "[SECRET:aws-key:" id "]")
     }
 
     # GitHub tokens: ghp_ / ghs_ followed by 36+ alphanumerics
@@ -187,14 +196,14 @@ cci-log-sanitize() {
     if (match(line, /gh[ps]_[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]*/)) {
       val = substr(line, RSTART, RLENGTH)
       id = secret_id(val)
-      gsub(val, "[SECRET:github-token:" id "]", line)
+      line = replace_all(line, val, "[SECRET:github-token:" id "]")
     }
 
     # GitLab personal access tokens: glpat- followed by exactly 20 alphanumerics/hyphens
     if (match(line, /glpat-[A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-][A-Za-z0-9-]/)) {
       val = substr(line, RSTART, RLENGTH)
       id = secret_id(val)
-      gsub(val, "[SECRET:gitlab-token:" id "]", line)
+      line = replace_all(line, val, "[SECRET:gitlab-token:" id "]")
     }
 
     # JWT: three base64url segments each at least 20 chars, separated by dots.
@@ -202,7 +211,7 @@ cci-log-sanitize() {
     if (match(line, /[A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-]*\.[A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-]*\.[A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-][A-Za-z0-9_-]*/)) {
       val = substr(line, RSTART, RLENGTH)
       id = secret_id(val)
-      gsub(val, "[SECRET:jwt:" id "]", line)
+      line = replace_all(line, val, "[SECRET:jwt:" id "]")
     }
 
     # SSH public keys in known_hosts format: <host> <key-type> <base64blob>
@@ -241,7 +250,7 @@ cci-log-sanitize() {
         sub(/^[[:space:]]+/, "", val)
         if (val != "" && val !~ /^\[SECRET:/) {
           id = secret_id(val)
-          gsub(val, "[SECRET:env-secret:" id "]", line)
+          line = replace_all(line, val, "[SECRET:env-secret:" id "]")
         }
       }
     } else if (match(line, /[A-Z_][A-Z_0-9]*(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSWD|_CREDENTIAL)[[:space:]]*=[[:space:]]*[^[:space:]"'"'"';\\]+/)) {
@@ -251,7 +260,7 @@ cci-log-sanitize() {
         sub(/^[[:space:]]+/, "", val)
         if (val != "" && val !~ /^\[SECRET:/) {
           id = secret_id(val)
-          gsub(val, "[SECRET:env-secret:" id "]", line)
+          line = replace_all(line, val, "[SECRET:env-secret:" id "]")
         }
       }
     }
@@ -280,9 +289,9 @@ cci-log-clean() {
   #         bare \r on each line, leaving only the final overwrite state.
   # Pass 3 (optional): redact secrets.
   if [[ "$sanitize" -eq 1 ]]; then
-    sd --across '\x0d\x0a' '\x0a' | sd '.*\x0d' '' | cci-log-sanitize
+    perl -0777 -pe 's/\x0d\x0a/\x0a/g' | perl -pe 's/.*\x0d//' | cci-log-sanitize
   else
-    sd --across '\x0d\x0a' '\x0a' | sd '.*\x0d' ''
+    perl -0777 -pe 's/\x0d\x0a/\x0a/g' | perl -pe 's/.*\x0d//'
   fi
 }
 
@@ -496,6 +505,44 @@ cci-failed-logs() {
   cci-log "${log_flags[@]}" "$slug" "$build_num"
 }
 
+# Report filtered work and fail if CircleCI ran no jobs at all.
+_cci_report_not_run_work() {
+  local workflows_json="$1" wf_id wf_name wf_status jobs_json job_name job_status started_at
+  local skipped=0 ran=0
+
+  while IFS=$'\t' read -r wf_id wf_name wf_status; do
+    if [[ "$wf_status" == "not_run" ]]; then
+      printf '  not_run workflow: %s\n' "$wf_name"
+      (( skipped += 1 ))
+      continue
+    fi
+
+    jobs_json=$(cci-curl "v2/workflow/${wf_id}/job" 2>/dev/null \
+      | jq -r '.items[] | [.name, .status, (.started_at // "")] | @tsv') || {
+        printf 'cci waiter: could not fetch jobs for workflow %s\n' "$wf_name" >&2
+        return 2
+      }
+    while IFS=$'\t' read -r job_name job_status started_at; do
+      [[ -n "$job_name" ]] || continue
+      if [[ "$job_status" == "not_run" ]]; then
+        printf '  not_run job: %s / %s\n' "$wf_name" "$job_name"
+        (( skipped += 1 ))
+      elif [[ -n "$started_at" ]]; then
+        (( ran += 1 ))
+      fi
+    done <<< "$jobs_json"
+  done < <(printf '%s' "$workflows_json" | jq -r '.[] | "\(.id)\t\(.name)\t\(.status)"')
+
+  if [[ "$skipped" -gt 0 ]]; then
+    printf 'CircleCI marked %d workflow/job(s) not_run (filtered or conditional).\n' "$skipped"
+  fi
+  if [[ "$ran" -eq 0 ]]; then
+    printf 'No CI jobs ran; the pipeline has no result to validate.\n' >&2
+    return 1
+  fi
+  return 0
+}
+
 # Wait for all CI jobs on the current branch's remote HEAD to finish, then print a summary.
 # If any jobs failed, prints their logs automatically. Exits non-zero if any job failed.
 #
@@ -550,15 +597,12 @@ cci-wait-on-jobs() {
   # Use the tracking ref if branch was inferred from git; otherwise ask the remote.
   local remote_sha
   if [[ -n "$(git rev-parse --git-dir 2>/dev/null)" ]]; then
-    remote_sha=$(git rev-parse "origin/${branch}" 2>/dev/null)
+    remote_sha=$(git rev-parse --verify "refs/remotes/origin/${branch}" 2>/dev/null)
   fi
   if [[ -z "$remote_sha" ]]; then
     printf 'cci-wait-on-jobs: could not resolve remote SHA for origin/%s\n' "$branch" >&2
     return 1
   fi
-
-  local encoded_branch
-  encoded_branch="$(jq -rn --arg v "$branch" '$v | @uri')"
 
   # --- find the pipeline for the current remote SHA ---------------------------
   local pipeline_id pipeline_num
@@ -567,7 +611,7 @@ cci-wait-on-jobs() {
 
   # CCI returns pipelines newest-first; scan up to 10 to find one matching our SHA.
   local pipeline_json
-  pipeline_json=$(cci-curl "v2/project/${slug}/pipeline?branch=${encoded_branch}" 2>/dev/null \
+  pipeline_json=$(cci-curl "v2/project/${slug}/pipeline" -G --data-urlencode "branch=${branch}" 2>/dev/null \
     | jq --arg sha "$remote_sha" '
         .items | map(select(.vcs.revision == $sha)) | first
         | {id, number}')
@@ -585,7 +629,7 @@ cci-wait-on-jobs() {
     sleep 60
     elapsed=$(( elapsed + 60 ))
     pipeline_retries=$(( pipeline_retries + 1 ))
-    pipeline_json=$(cci-curl "v2/project/${slug}/pipeline?branch=${encoded_branch}" 2>/dev/null \
+    pipeline_json=$(cci-curl "v2/project/${slug}/pipeline" -G --data-urlencode "branch=${branch}" 2>/dev/null \
       | jq --arg sha "$remote_sha" '
           .items | map(select(.vcs.revision == $sha)) | first
           | {id, number}')
@@ -593,12 +637,12 @@ cci-wait-on-jobs() {
     pipeline_num=$(printf '%s' "$pipeline_json" | jq -r '.number // empty')
   done
 
-  printf 'Pipeline #%s (%s)\n\n' "$pipeline_num" "${pipeline_id:0:8}"
+  printf 'Pipeline #%s (%s)\n\n' "$pipeline_num" "$pipeline_id"
 
   # --- poll until all workflows are in a terminal state -----------------------
-  # Workflow terminal states: success, failed, error, canceled, unauthorised
+  # Workflow terminal states: success, failed, error, canceled, unauthorised, not_run
   # Note: "failing" means jobs have failed but others are still running — not terminal.
-  local terminal_states='["success","failed","error","canceled","unauthorised"]'
+  local terminal_states='["success","failed","error","canceled","unauthorised","not_run"]'
   # Number of lines printed by the previous progress render (used to move cursor back up).
   local _progress_lines=0
 
@@ -630,6 +674,7 @@ cci-wait-on-jobs() {
           success)                      wf_sym="✓" ;;
           failed|error|unauthorised)    wf_sym="✗" ;;
           canceled)                     wf_sym="⊘" ;;
+          not_run)                      wf_sym="-" ;;
           *)                            wf_sym="…" ;;
         esac
 
@@ -639,7 +684,7 @@ cci-wait-on-jobs() {
         # For in-progress workflows, list every job on its own indented line.
         if [[ "$wf_status" != "success" && "$wf_status" != "failed" \
            && "$wf_status" != "error"   && "$wf_status" != "canceled" \
-           && "$wf_status" != "unauthorised" ]]; then
+           && "$wf_status" != "unauthorised" && "$wf_status" != "not_run" ]]; then
           local job_name job_status job_sym
           while IFS=$'\t' read -r job_name job_status; do
             case "$job_status" in
@@ -648,6 +693,7 @@ cci-wait-on-jobs() {
               running)    job_sym="…" ;;
               canceled)   job_sym="⊘" ;;
               blocked)    job_sym="⏸" ;;
+              not_run)    job_sym="-" ;;
               *)          job_sym="?" ;;
             esac
             printf '\r\033[K    %s %-40s\n' "$job_sym" "$job_name"
@@ -689,6 +735,9 @@ cci-wait-on-jobs() {
   # Enumerate failed jobs directly from the pipeline's workflows via v2 API so
   # we are scoped to exactly this pipeline, not just recent branch builds.
   local any_failed=0
+  if ! _cci_report_not_run_work "$workflows_final"; then
+    any_failed=1
+  fi
   local wf_id wf_name wf_status
   while IFS=$'\t' read -r wf_id wf_name wf_status; do
     [[ "$wf_status" != "failed" && "$wf_status" != "error" ]] && continue
@@ -713,6 +762,61 @@ cci-wait-on-jobs() {
   return "$any_failed"
 }
 
+# Wait on one exact pipeline UUID. This avoids branch/ref ambiguity when several
+# pipelines share a branch or when the local repository has stale tracking refs.
+# Usage: cci-wait-pipeline <pipeline-uuid> [--interval seconds] [--timeout seconds] [--progress]
+# Options:
+#   --interval seconds  Poll interval (default: 30)
+#   --timeout seconds   Give up after this many seconds (default: 36000)
+#   --progress          Print workflow status on each poll cycle
+cci-wait-pipeline() {
+  if [[ $# -lt 1 ]]; then
+    printf 'Usage: cci-wait-pipeline <pipeline-uuid> [--interval seconds] [--timeout seconds] [--progress]\n' >&2
+    return 1
+  fi
+
+  local pipeline_id="$1" interval=30 timeout=36000 elapsed=0 progress=0
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interval) interval="$2"; shift 2 ;;
+      --timeout) timeout="$2"; shift 2 ;;
+      --progress) progress=1; shift ;;
+      *) printf 'cci-wait-pipeline: unknown argument: %s\n' "$1" >&2; return 1 ;;
+    esac
+  done
+
+  local pipeline_meta pipeline_number
+  pipeline_meta=$(cci-curl "v2/pipeline/${pipeline_id}" 2>/dev/null) || return 1
+  pipeline_number=$(printf '%s' "$pipeline_meta" | jq -r '.number // "?"')
+  printf 'Waiting for pipeline #%s (%s)\n' "$pipeline_number" "$pipeline_id"
+
+  while true; do
+    local workflows
+    workflows=$(cci-curl "v2/pipeline/${pipeline_id}/workflow" 2>/dev/null \
+      | jq '[.items[] | {id, name, status}]') || return 1
+    if [[ "$progress" -eq 1 ]]; then
+      printf '%s\n' "$workflows" | jq -r '.[] | "  \(.status)\t\(.name)"'
+    fi
+
+    if printf '%s' "$workflows" | jq -e 'length > 0 and all(.[]; .status as $s | ["success", "failed", "error", "canceled", "unauthorised", "not_run"] | contains([$s]))' >/dev/null; then
+      if ! _cci_report_not_run_work "$workflows"; then
+        return 1
+      fi
+      local failed
+      failed=$(printf '%s' "$workflows" | jq '[.[] | select(.status == "failed" or .status == "error")] | length')
+      [[ "$failed" -eq 0 ]] && return 0
+      return 1
+    fi
+    if [[ "$elapsed" -ge "$timeout" ]]; then
+      printf 'cci-wait-pipeline: timed out after %ss\n' "$timeout" >&2
+      return 1
+    fi
+    sleep "$interval"
+    elapsed=$((elapsed + interval))
+  done
+}
+
 # Show the latest pipeline and workflow statuses for the current git branch.
 # Infers the project slug from the git remote URL and the branch from git.
 # Usage: cci-current
@@ -733,7 +837,7 @@ cci-current() {
   printf 'Project : %s\n' "$slug"
   printf 'Branch  : %s\n' "$branch"
 
-  pipeline_id=$(cci-curl "v2/project/${slug}/pipeline?branch=${encoded_branch}" 2>/dev/null \
+  pipeline_id=$(cci-curl "v2/project/${slug}/pipeline" -G --data-urlencode "branch=${branch}" 2>/dev/null \
     | jq -r '.items[0].id // empty')
   if [[ -z "$pipeline_id" ]]; then
     printf 'No pipelines found for this branch.\n' >&2
@@ -743,7 +847,7 @@ cci-current() {
   local pipeline_meta
   pipeline_meta=$(cci-curl "v2/pipeline/${pipeline_id}" 2>/dev/null \
     | jq '{number, state, created_at}')
-  printf 'Pipeline: %s\n\n' "$(echo "$pipeline_meta" | jq -r '"#\(.number)  state=\(.state)  created=\(.created_at)"')"
+  printf 'Pipeline: %s (%s)\n\n' "$(echo "$pipeline_meta" | jq -r '"#\(.number)  state=\(.state)  created=\(.created_at)"')" "$pipeline_id"
 
   cci-curl "v2/pipeline/${pipeline_id}/workflow" 2>/dev/null \
   | jq -r '.items[] | "\(.status)\t\(.name)\t\(.id)"' \
