@@ -69,6 +69,52 @@ systemctl --user enable --now git-autosave.service
 
 ## Shell Scripts
 
+### ssh-askpass-secretspec
+
+SSH askpass helper that reads per-user passwords from SecretSpec and falls back
+to `systemd-ask-password` on Linux, or a controlling terminal elsewhere, for
+missing credentials or nonstandard prompts.
+
+Configure a SecretSpec manifest at
+`~/.config/opencode/ssh-secretspec.toml` with keys such as
+`SSH_PASSWORD_ALICE` and `SSH_PASSWORD_ROOT`, then launch OpenCode with:
+
+```bash
+# Example manifest for 1Password-backed credentials:
+[providers]
+infra = "onepassword://Infrastructure"
+
+[profiles.default]
+SSH_PASSWORD_ALICE = { ref = { item = "SSH Passwords", field = "alice" }, providers = ["infra"] }
+SSH_PASSWORD_ROOT = { ref = { item = "SSH Passwords", field = "root" }, providers = ["infra"] }
+```
+
+```bash
+export SSH_ASKPASS="$HOME/jvscripts/ssh-askpass-secretspec"
+export SSH_ASKPASS_REQUIRE=force
+opencode
+```
+
+### Home Manager
+
+```nix
+{
+  imports = [ inputs.jvscripts.homeManagerModules.ssh-askpass-secretspec ];
+
+  programs.sshAskpassSecretspec.enable = true;
+}
+```
+
+The module installs the helper with `secretspec` and `systemd-ask-password` in
+its runtime environment, then exports the required `SSH_ASKPASS` variables. Configure a shared password with
+`programs.sshAskpassSecretspec.key`, or change the default per-user key prefix
+with `programs.sshAskpassSecretspec.prefix`.
+
+Use `SSH_ASKPASS_SECRETSPEC_KEY=SSH_PASSWORD` when all users share one
+credential. Set `SSH_ASKPASS_NO_FALLBACK=1` to fail instead of prompting.
+
+Run `~/jvscripts/ssh-askpass-secretspec --self-test` to check local parsing.
+
 ### omnimv
 
 Intelligent move command that automatically uses `git mv` for tracked files, regular `mv` otherwise.
@@ -210,6 +256,23 @@ done
 - Fast and simple
 - Useful for batch operations across repositories
 
+### my-prs
+
+Display pull requests you authored or merged during a time window as Markdown.
+
+**Usage:**
+```bash
+# PRs from the last week (default)
+~/jvscripts/my-prs
+
+# Use a duration or an inclusive date
+~/jvscripts/my-prs --since 30d
+~/jvscripts/my-prs --since 2026-01-01
+
+# Machine-readable output
+~/jvscripts/my-prs --since 1w --json
+```
+
 ### git-is-merged
 
 Check if a git branch has been merged into another branch, detecting regular merges, squash merges, and rebase merges.
@@ -241,6 +304,21 @@ Check if a git branch has been merged into another branch, detecting regular mer
 1. **Regular merge:** Checks if merge-base equals source commit
 2. **Rebase merge:** Compares patch-ids of all commits
 3. **Squash merge:** Matches cumulative diff against target commits
+
+### git-squash-wip
+
+Squash consecutive `wip:` commits into the following non-`wip` commit.
+
+```bash
+# Infer the range from the current branch upstream or origin default branch
+git-squash-wip
+
+# Explicitly select a range
+git-squash-wip --commits origin/main..HEAD
+```
+
+The working tree must be clean. Rewritten history is backed up under
+`refs/backup/git-squash-wip/`.
 
 ### merge-lockfile
 
