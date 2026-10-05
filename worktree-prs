@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# List worktree branches across git repositories grouped by GitHub PR status.
+#
+# Usage: worktree-prs [directory]
+#   directory: root to search for git repositories (default: current directory)
+
+set -euo pipefail
+
+DIR="${1:-.}"
+
+if [ ! -d "$DIR" ]; then
+    printf "Error: %s is not a valid directory\n" "$DIR" >&2
+    exit 1
+fi
+
+command -v gh >/dev/null 2>&1 || { printf "Error: gh CLI is required\n" >&2; exit 1; }
+
+declare -A seen_repos
+repos=()
+
+add_repo() {
+    local repo
+    repo="$(realpath "$1")"
+    if [ -z "${seen_repos[$repo]:-}" ]; then
+        seen_repos[$repo]=1
+        repos+=("$repo")
+    fi
+}
+
+# The repo that versions $DIR itself, even if $DIR isn't a repo root.
+if enclosing="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null)"; then
+    add_repo "$enclosing"
+fi
+
+# Repos nested inside $DIR.
+while IFS= read -r gitdir; do
+    add_repo "$(dirname "$gitdir")"
+done < <(find "$DIR" -type d -name '.git' 2>/dev/null)
+
+declare -a OPEN_LIST=() CLOSED_LIST=() MERGED_LIST=() NONE_LIST=() NO_TRACKING_LIST=()
+declare -a ENTRIES=() WT_PATHS=() BRANCHES=()
+
+# Skip branches whose upstream is the tracked remote's default branch
+# (e.g. a local "master" tracking origin/master, or "trunk" tracking
+# some-remote/main) -- there's never a PR against itself.
+declare -A REMOTE_DEFAULT_CACHE
+
+# refs/remotes/<remote>/HEAD is only populated by `git remote set-head`
+# (which `clone` runs, but `worktree add`/manual remote setups often skip),
+# so fall back to asking the remote directly, cached per remote URL.
+remote_default_branch() {
+    local repo="$1" remote="$2" url symref
+    url="$(git -C "$repo" remote get-url "$remote" 2>/dev/null)" || return 1
+    if [ -z "${REMOTE_DEFAULT_CACHE[$url]+set}" ]; then
+        symref="$(git -C "$repo" ls-remote --symref "$remote" HEAD 2>/dev/null \
+            | awk '$1 == "ref:" { print $2 }')"
+        REMOTE_DEFAULT_CACHE[$url]="${symref#refs/heads/}"
+    fi
+    printf '%s\n' "${REMOTE_DEFAULT_CACHE[$url]}"
+}
+
+# Without an explicit upstream we don't know which remote branch (if any)
+# this local branch corresponds to, so it's not safe to guess -- callers
+# route these to NO_TRACKING_LIST instead of checking or skipping them.
+tracks_remote_default() {
+    local repo="$1" branch="$2" upstream remote remote_branch default
+    upstream="$(git -C "$repo" for-each-ref --format='%(upstream)' "refs/heads/$branch")"
+    [ -n "$upstream" ] || return 2
+    remote="${upstream#refs/remotes/}"
+    remote="${remote%%/*}"
+    remote_branch="${upstream#refs/remotes/"$remote"/}"
+    default="$(remote_default_branch "$repo" "$remote")"
+    [ -n "$default" ] && [ "$remote_branch" = "$default" ]
+}
+
+# Gather every (repo, worktree, branch) tuple first so the slow gh lookups
+# below can all run concurrently instead of one at a time.
+for repo in "${repos[@]}"; do
+    has_remote=1
+    [ -z "$(git -C "$repo" remote)" ] && has_remote=0
+    wt_path=""
+    while IFS= read -r line; do
+        case "$line" in
+            worktree\ *) wt_path="${line#worktree }" ;;
+            branch\ refs/heads/*)
+                branch="${line#branch refs/heads/}"
+                entry="$repo  [$branch]  $wt_path"
+                # No remote at all means no possible PR -- skip the gh check entirely.
+                if [ "$has_remote" -eq 0 ]; then
+                    NONE_LIST+=("$entry")
+                    continue
+                fi
+                tracking_status=0
+                tracks_remote_default "$repo" "$branch" || tracking_status=$?
+                case "$tracking_status" in
+                    0) continue ;;
+                    2) NO_TRACKING_LIST+=("$entry"); continue ;;
+                esac
+                ENTRIES+=("$entry")
+                WT_PATHS+=("$wt_path")
+                BRANCHES+=("$branch")
+                ;;
+        esac
+    done < <(git -C "$repo" worktree list --porcelain)
+done
+
+# Priority: any OPEN pr wins, else any MERGED, else any CLOSED, else NONE.
+PR_STATUS_JQ='
+  if any(.[]; .state=="OPEN") then "OPEN"
+  elif any(.[]; .state=="MERGED") then "MERGED"
+  elif any(.[]; .state=="CLOSED") then "CLOSED"
+  else "NONE" end
+'
+readonly MAX_PARALLEL_JOBS=32
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+running=0
+for i in "${!ENTRIES[@]}"; do
+    (
+        status="$(cd "${WT_PATHS[$i]}" 2>/dev/null \
+            && gh pr list --head "${BRANCHES[$i]}" --state all --json state --jq "$PR_STATUS_JQ" 2>/dev/null \
+            || printf 'NONE')"
+        printf '%s\n' "$status" >"$tmpdir/$i"
+    ) &
+    running=$((running + 1))
+    if [ "$running" -ge "$MAX_PARALLEL_JOBS" ]; then
+        wait -n
+        running=$((running - 1))
+    fi
+done
+wait
+
+for i in "${!ENTRIES[@]}"; do
+    status="$(<"$tmpdir/$i")"
+    case "$status" in
+        OPEN) OPEN_LIST+=("${ENTRIES[$i]}") ;;
+        MERGED) MERGED_LIST+=("${ENTRIES[$i]}") ;;
+        CLOSED) CLOSED_LIST+=("${ENTRIES[$i]}") ;;
+        *) NONE_LIST+=("${ENTRIES[$i]}") ;;
+    esac
+done
+
+print_section() {
+    local title="$1"
+    shift
+    printf '\n=== %s (%d) ===\n' "$title" "$#"
+    local entry
+    for entry in "$@"; do
+        printf '  %s\n' "$entry"
+    done
+}
+
+print_section "Open PR" "${OPEN_LIST[@]}"
+print_section "Merged PR" "${MERGED_LIST[@]}"
+print_section "Closed PR" "${CLOSED_LIST[@]}"
+print_section "No PR" "${NONE_LIST[@]}"
+print_section "No Tracking" "${NO_TRACKING_LIST[@]}"
