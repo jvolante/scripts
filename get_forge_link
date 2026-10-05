@@ -16,7 +16,7 @@ url=$(printf "%s\n" "$remote" | awk '{print $2}')
 # Handle both SSH (user@host:repo) and HTTPS (https://host/repo) formats
 if [[ $url =~ @([^:]+):(.+?)(\.git)?$ ]]; then
     # SSH format
-    printf "%s\n" "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+    printf "%s\n" "https://${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
 elif [[ $url =~ https?://([^/]+)/(.+?)(\.git)?$ ]]; then
     # HTTPS format
     printf "%s\n" "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
