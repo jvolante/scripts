@@ -40,7 +40,20 @@ list-profile-install-targets() {
   ' "$input"
 }
 
+# Print the locked rev for a flake input, or list all inputs with revs.
+# Usage: check-flake-input-version [input-name]
+#   With a name: prints the bare rev string for that input.
+#   Without args: prints "input: rev" for every locked input, sorted.
+# Examples:
+#   check-flake-input-version ladar-nix-overlay
+#   check-flake-input-version                     # list all
 check-flake-input-version() {
-  jq ".nodes.\"$1\".locked.rev" flake.lock
+  if [[ $# -eq 0 ]]; then
+    jq -r '.nodes | to_entries[]
+           | select(.value.locked.rev != null)
+           | "\(.key): \(.value.locked.rev)"' flake.lock | sort
+  else
+    jq -r ".nodes.\"$1\".locked.rev" flake.lock
+  fi
 }
 
