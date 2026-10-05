@@ -3,8 +3,9 @@
 # All jvscripts packages follow the same structure:
 #   1. writeScriptBin  — install the source file as a bin/<name> script
 #   2. patchShebangs   — rewrite /usr/bin/env shebang to the Nix store interpreter
-#   3. symlinkJoin     — merge script + runtime deps into a single output
-#   4. wrapProgram     — prepend the merged bin/ to PATH so deps are hermetic
+#   3. runCommand      — install a section 1 man page from package metadata
+#   4. symlinkJoin     — merge script, man page, and runtime deps into one output
+#   5. wrapProgram     — prepend the merged bin/ to PATH so deps are hermetic
 #
 # Arguments:
 #   name        — derivation and binary name (kebab-case)
@@ -25,22 +26,39 @@
 #     };
 #   }
 
-{ lib, makeWrapper, writeScriptBin, symlinkJoin }:
+{ lib, makeWrapper, runCommand, writeScriptBin, symlinkJoin }:
 
 { name
 , src
-, propagatedBuildInputs ? []
-, meta ? {}
-}:
+  , propagatedBuildInputs ? []
+  , meta ? {}
+  }:
 
 let
+  description = meta.description or "${name} command";
   patched = (writeScriptBin name (builtins.readFile src)).overrideAttrs (old: {
     buildCommand = "${old.buildCommand}\npatchShebangs $out";
   });
+  manPage = runCommand "${name}-manpage" {} ''
+    install -Dm644 ${builtins.toFile "${name}.1" ''
+      .TH ${lib.toUpper name} 1
+      .SH NAME
+      ${name} \- ${description}
+      .SH SYNOPSIS
+      .B ${name}
+      [OPTIONS]
+      .SH DESCRIPTION
+      ${description}.
+      .PP
+      Run
+      .B ${name} --help
+      for command-specific options and examples.
+    ''} $out/share/man/man1/${name}.1
+  '';
 in
 symlinkJoin {
   inherit name meta;
-  paths = [ patched ] ++ propagatedBuildInputs;
+  paths = [ patched manPage ] ++ propagatedBuildInputs;
   buildInputs = [ makeWrapper ];
   postBuild = "wrapProgram $out/bin/${name} --prefix PATH : $out/bin";
 }
