@@ -1,49 +1,49 @@
 #!/usr/bin/env bash
-# Semantic git merge driver for common lock files.
+# Smart merge driver for lock files.
+# Merges flake.lock, lazy-lock.json, Cargo.lock, and uv.lock without conflict markers
+# by understanding the structure of each format and applying 3-way merge logic.
 #
-# Registered as a single git merge driver that auto-detects the format from
-# the file path argument (%P).  Supported formats:
+# ONE-TIME SETUP (in the repo where you want auto-merging)
+# =========================================================
+# 1. Add to .gitattributes (create if needed):
+#      flake.lock      merge=lockfile
+#      lazy-lock.json  merge=lockfile
+#      Cargo.lock      merge=lockfile
+#      uv.lock         merge=lockfile
 #
-#   flake.lock      — Nix flake lock file (JSON)
-#   lazy-lock.json  — Neovim lazy.nvim lock file (JSON)
-#   Cargo.lock      — Rust/Cargo lock file (TOML [[package]] blocks)
-#   uv.lock         — Python uv lock file (TOML [[package]] blocks)
+# 2. Configure git to use this driver:
+#      git config merge.lockfile.driver "merge-lockfile %O %A %B %P"
+#    (or add to ~/.gitconfig to use in all repos)
 #
-# Usage (as a git merge driver):
+# THEN: just git merge as normal. Lock conflicts are resolved automatically.
+# If both branches changed the same entry differently, you're prompted to choose
+# (or use --on-conflict=ours/theirs if you can't be interactive).
+#
+# SUPPORTED FORMATS & HOW MERGING WORKS
+# ======================================
+# flake.lock        (Nix)     — JSON; merges .nodes keys, unions root.inputs
+# lazy-lock.json    (Neovim)  — JSON; merges root object keys
+# Cargo.lock        (Rust)    — TOML; merges [[package]] blocks by name+version
+# uv.lock           (Python)  — TOML; merges [[package]] blocks by name+version
+#
+# For each entry:
+#   • Both unchanged → keep it
+#   • Only one branch changed → take that change
+#   • Both changed to the same thing → keep it
+#   • Both changed differently (collision) → prompt or apply --on-conflict policy
+#
+# USAGE
+# =====
 #   merge-lockfile [--on-conflict=ours|theirs] %O %A %B %P
 #
-#   --on-conflict=ours    resolve all true collisions by keeping ours (non-interactive)
-#   --on-conflict=theirs  resolve all true collisions by keeping theirs (non-interactive)
-#
-#   %O  ancestor (base) version — temporary file, read-only
-#   %A  ours — temporary file; overwritten on success, must be left intact on failure
-#   %B  theirs — temporary file, read-only
-#   %P  path of the file being merged (used for format detection)
+# Flags:
+#   --on-conflict=ours    always keep our version on collision (for CI)
+#   --on-conflict=theirs  always keep their version on collision (for CI)
+#   (no flag)             prompt interactively if possible, else fail
 #
 # Exit codes:
-#   0   merge succeeded (possibly with user-resolved collisions); %A updated
-#   1   merge failed or user aborted; %A left untouched
-#
-# Configuration (in a repo that wants the driver):
-#
-#   # .gitattributes
-#   flake.lock      merge=lockfile
-#   lazy-lock.json  merge=lockfile
-#   Cargo.lock      merge=lockfile
-#   uv.lock         merge=lockfile
-#
-#   # local or global git config — interactive (default):
-#   [merge "lockfile"]
-#       driver = merge-lockfile %O %A %B %P
-#
-#   # non-interactive CI — always keep ours on conflict:
-#   [merge "lockfile"]
-#       driver = merge-lockfile --on-conflict=ours %O %A %B %P
-#
-# Collision policy (true conflicts where both sides changed the same entry):
-#   --on-conflict=ours    keep ours, no prompt
-#   --on-conflict=theirs  keep theirs, no prompt
-#   (neither flag)        prompt interactively if TTY, else bail with exit 1
+#   0   merge succeeded; output written to %A
+#   1   merge failed or user aborted; %A unchanged
 
 set -euo pipefail
 
