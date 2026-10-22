@@ -4,6 +4,7 @@ let
   makeShellInitModule = final.callPackage ./lib/make-shell-init-module.nix { };
   jvscripts = {
     api-curl-helpers   = final.callPackage ./pkgs/api-curl-helpers   { inherit self; };
+    asymptote-eqn      = final.callPackage ./pkgs/asymptote-eqn      { inherit self makeShellScript; };
     nix-helpers        = final.callPackage ./pkgs/nix-helpers        { inherit self; awk = final.gawk; };
     cci-helpers        = final.callPackage ./pkgs/cci-helpers        { inherit self makeShellInitModule; jvscripts = jvscripts; };
     confluence-helpers = final.callPackage ./pkgs/confluence-helpers { inherit self makeShellInitModule; jvscripts = jvscripts; };

@@ -69,6 +69,20 @@ systemctl --user enable --now git-autosave.service
 
 ## Shell Scripts
 
+### asymptote-eqn
+
+Calculate exponential-saturation and tanh equations that reach a requested
+fraction of their asymptote at a given x-coordinate. The equations are scaled
+by `A`, the desired asymptote value.
+
+```bash
+# Reach 99.9% of the asymptote at x = 256
+asymptote-eqn 256 3
+```
+
+The second argument is the number of 9s: `1` means 90%, `2` means 99%, and
+`3` means 99.9%.
+
 ### ssh-askpass-secretspec
 
 SSH askpass helper that reads per-user passwords from SecretSpec and falls back
@@ -420,6 +434,7 @@ echo "source ~/jvscripts/mybashrc.sh" >> ~/.bashrc
 - Linux with systemd (for services)
 
 ### Optional Dependencies
+- **asymptote-eqn:** `python3`
 - **NAS Backup:** `rsync`, `ssh`
 - **Git Auto-Save:** `git`
 - **plantpreview:** `inotifywait`, `plantuml`, `timg`

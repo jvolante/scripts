@@ -26,6 +26,7 @@
         {
           packages = {
             api-curl-helpers   = pkgs'.jvscripts.api-curl-helpers;
+            asymptote-eqn      = pkgs'.jvscripts.asymptote-eqn;
             nix-helpers        = pkgs'.jvscripts.nix-helpers;
             backup-gpg-keys    = pkgs'.jvscripts.backup-gpg-keys;
             british-to-american = pkgs'.jvscripts.british-to-american;
