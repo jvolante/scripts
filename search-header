@@ -11,7 +11,14 @@
 
 set -euo pipefail
 
-compile_commands="./compile_commands.json"
+compile_commands=""
+for depth in 1 2; do
+    compile_commands=$(find -L . -mindepth 1 -maxdepth "$depth" \
+        -type d -name '.*' -prune -o \
+        -type f -name 'compile_commands.json' -print -quit)
+    [[ -n "$compile_commands" ]] && break
+done
+
 header_name=""
 
 # Parse arguments
@@ -25,7 +32,7 @@ while [[ $# -gt 0 ]]; do
             printf "search-header - Find headers using compile_commands.json include paths\n\n"
             printf "Usage: search-header [-C <compile_commands.json>] <header_name>\n\n"
             printf "Options:\n"
-            printf "  -C <path>    Path to compile_commands.json (default: ./compile_commands.json)\n"
+            printf "  -C <path>    Path to compile_commands.json (default: current directory or visible subdirectory)\n"
             printf "  -h, --help   Show this help message\n\n"
             printf "Examples:\n"
             printf "  search-header vector\n"
@@ -61,6 +68,7 @@ if [[ ! -f "$compile_commands" ]]; then
     printf "Error: compile_commands.json not found at '%s'\n" "$compile_commands" >&2
     exit 1
 fi
+printf "Using '%s' for compile commands\n" "$compile_commands" >&2
 
 # ---------------------------------------------------------------------------
 # Collect include paths from all three sources into a temp file (for sort -u).
